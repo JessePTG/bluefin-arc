@@ -359,7 +359,7 @@ text{font-family:"Helvetica Neue",Helvetica,Arial,sans-serif}
 
   /* A line of text with a dark outline, so it reads over stars, clouds and the arc */
   function txt(x, y, anchor, size, weight, spacing, fill, opacity, s) {
-    return '<text x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" text-anchor="' + anchor + '" font-size="' + size.toFixed(1) + '" font-weight="' + weight + '" letter-spacing="' + spacing + '" fill="' + fill + '" fill-opacity="' + opacity + '" stroke="#0b1424" stroke-width="2.2" paint-order="stroke">' + esc(s) + '</text>';
+    return '<text x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" text-anchor="' + anchor + '" font-size="' + size.toFixed(1) + '" font-weight="' + weight + '" letter-spacing="' + spacing + '" fill="' + fill + '" fill-opacity="' + opacity + '" stroke="#0b1424" stroke-width="' + Math.max(1, size * 0.12).toFixed(1) + '" paint-order="stroke">' + esc(s) + '</text>';
   }
 
   /* Clouds, rain, snow or storm drawn across the top of the arc */
@@ -400,13 +400,13 @@ text{font-family:"Helvetica Neue",Helvetica,Arial,sans-serif}
     var P = viewing ? { y: DATE[0], mo: DATE[1], d: DATE[2] } : tzParts(now);
     var mid = localMidnight(P.y, P.mo, P.d), end = localMidnight(P.y, P.mo, P.d + 1), span = end - mid;
     var day0 = Date.UTC(P.y, P.mo - 1, P.d);
-    var f = clamp(H * 0.085, 10, 40), pad = clamp(H * 0.035, 3, 12);
+    var f = clamp(H * 0.14, 12, 40), pad = clamp(H * 0.035, 3, 12);
     var x0 = pad * 2.2, x1 = W - pad * 2.2, IW = x1 - x0;
-    var yTop = H * 0.33, y0 = H * 0.6, yB0 = H * 0.74, yB1 = yB0 + Math.max(8, H * 0.09);
+    var yTop = H * 0.38, y0 = H * 0.74, yB0 = H * 0.79, yB1 = yB0 + Math.max(6, H * 0.075);
     var dipMax = clamp(H * 0.09, 6, 18);
-    var fs = f * 0.72;
-    /* Top band, three rows: left (PTG, the place and daylight, the golden hour), right (the sun now, the next event, the weather), centre (dark now, or the date). Sun-event labels are kept below it. */
-    var hy1 = pad + f * 0.8, hy2 = hy1 + f * 0.9, hy3 = hy2 + f * 0.9, headerBottom = hy3 + fs * 0.25;
+    var fs = f * 0.9;
+    /* Two clear header rows leave more room for a taller arc. */
+    var hy1 = pad + f * 0.8, hy2 = hy1 + f * 1.12, headerBottom = hy2 + fs * 0.42;
     var noon = noonMs(day0), noonAlt = sunAlt(noon);
     var aMax = Math.max(10, noonAlt + 3);
     var rise = eventMs(day0, -0.833, true), set = eventMs(day0, -0.833, false);
@@ -527,10 +527,10 @@ text{font-family:"Helvetica Neue",Helvetica,Arial,sans-serif}
       rB = 'SUNRISE ' + fmtTime(rise) + ' \u00B7 SUNSET ' + fmtTime(set);
       rC = '';
     }
-    rightLines = [rA, rB, rC];
+    rightLines = [rA, rB && rC ? rB + ' \u00B7 ' + rC : rB || rC];
 
     /* Backdrop, gradients and stars. Stars fade in with darkness at their own time of day. */
-    o.push('<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '">');
+    o.push('<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" shape-rendering="geometricPrecision" text-rendering="geometricPrecision">');
     o.push('<defs>');
     o.push('<linearGradient id="bar" x1="0" y1="0" x2="1" y2="0">');
     for (m = 0; m <= 1440; m += 20) o.push('<stop offset="' + (m / 14.4).toFixed(2) + '%" stop-color="' + ramp(BAR, sunAlt(mid + span * m / 1440)) + '"/>');
@@ -601,9 +601,9 @@ text{font-family:"Helvetica Neue",Helvetica,Arial,sans-serif}
       if (h === 12) continue;   // noon is labelled below as SOLAR NOON, with its time
       lab = (h === 0 || h === 24) ? '12A' : h < 12 ? h + 'A' : (h - 12) + 'P';
       anchor = h === 0 ? 'start' : h === 24 ? 'end' : 'middle';
-      o.push('<text x="' + tx.toFixed(1) + '" y="' + (yB1 + f * 1.2).toFixed(1) + '" text-anchor="' + anchor + '" font-size="' + fs.toFixed(1) + '" fill="#f4f1e8" fill-opacity="0.6">' + lab + '</text>');
+      o.push('<text x="' + tx.toFixed(1) + '" y="' + (yB1 + f * 0.68).toFixed(1) + '" text-anchor="' + anchor + '" font-size="' + fs.toFixed(1) + '" fill="#f4f1e8" fill-opacity="0.6">' + lab + '</text>');
     }
-    o.push('<text x="' + X(noon).toFixed(1) + '" y="' + (yB1 + f * 1.2).toFixed(1) + '" text-anchor="middle" font-size="' + fs.toFixed(1) + '" font-weight="700" letter-spacing="0.04em" fill="#ffd28a" fill-opacity="0.95">SOLAR NOON ' + esc(fmtTime(noon)) + '</text>');
+    o.push('<text x="' + X(noon).toFixed(1) + '" y="' + (yB1 + f * 0.68).toFixed(1) + '" text-anchor="middle" font-size="' + fs.toFixed(1) + '" font-weight="700" letter-spacing="0.04em" fill="#ffd28a" fill-opacity="0.95">SOLAR NOON ' + esc(fmtTime(noon)) + '</text>');
 
     /* The sun on the arc, with Earth going round it and the Moon going round Earth. Only the two
        orbit angles move, through tick(). Drawn under the labels, so the words stay on top. */
@@ -625,16 +625,15 @@ text{font-family:"Helvetica Neue",Helvetica,Arial,sans-serif}
     /* Event labels on the arc, above the bar */
     for (k = 0; k < ev.length; k++) {
       o.push('<line x1="' + ev[k].x.toFixed(1) + '" y1="' + yB0.toFixed(1) + '" x2="' + ev[k].x.toFixed(1) + '" y2="' + yB1.toFixed(1) + '" stroke="#ffffff" stroke-opacity="0.9" stroke-width="1.5"/>');
-      o.push('<text x="' + ev[k].x.toFixed(1) + '" y="' + rowBase[ev[k].row].toFixed(1) + '" text-anchor="middle" font-size="' + (f * 0.78).toFixed(1) + '" font-weight="700" letter-spacing="0.04em" fill="' + ev[k].color + '" stroke="#0b1424" stroke-width="3" paint-order="stroke">' + esc(ev[k].label) + '</text>');
+      o.push('<text x="' + ev[k].x.toFixed(1) + '" y="' + rowBase[ev[k].row].toFixed(1) + '" text-anchor="middle" font-size="' + (f * 0.78).toFixed(1) + '" font-weight="700" letter-spacing="0.04em" fill="' + ev[k].color + '" stroke="#0b1424" stroke-width="' + Math.max(1.2, f * 0.12).toFixed(1) + '" paint-order="stroke">' + esc(ev[k].label) + '</text>');
     }
 
-    /* Top band, three rows. Left: PTG, the place and daylight, the golden hour. Right: the sun now, the next
-       event, the weather. Centre: the dark-now line (or the date, on a chosen day). Sun labels are kept clear of it. */
+    /* Two-row header: combine daylight with the golden hour, and weather with the next event.
+       The dark-now line (or selected date) stays centred on the first row. */
     o.push(txt(x0, hy1, 'start', f * 1.05, 800, '0.2em', '#5fd0c2', 1, 'PTG'));
-    if (rise !== null && set !== null) o.push(txt(x0, hy2, 'start', fs, 700, '0.06em', '#f4f1e8', 0.85, PLACE + ' \u00B7 ' + durStr(set - rise) + ' OF DAYLIGHT'));
-    if (g2 !== null && set !== null) o.push(txt(x0, hy3, 'start', fs, 700, '0.06em', '#ffd28a', 0.9, 'GOLDEN HOUR ' + fmtTime(g2) + '\u2013' + fmtTime(set)));
+    if (rise !== null && set !== null) o.push(txt(x0, hy2, 'start', fs, 700, '0.06em', '#f4f1e8', 0.92, PLACE + ' \u00B7 ' + durStr(set - rise) + ' OF DAYLIGHT' + (g2 !== null ? ' \u00B7 GOLDEN HOUR ' + fmtTime(g2) + '\u2013' + fmtTime(set) : '')));
     for (k = 0; k < rightLines.length; k++) {
-      if (rightLines[k]) o.push(txt(x1 - f * 0.9, [hy1, hy2, hy3][k], 'end', fs, 700, '0.06em', k === 1 ? '#ffd28a' : '#f4f1e8', 0.9, rightLines[k]));
+      if (rightLines[k]) o.push(txt(x1 - f * 0.9, [hy1, hy2][k], 'end', fs, 700, '0.06em', k === 1 ? '#ffd28a' : '#f4f1e8', 0.96, rightLines[k]));
     }
     if (dot) o.push('<circle cx="' + (x1 - f * 0.2).toFixed(1) + '" cy="' + (hy1 - f * 0.6).toFixed(1) + '" r="' + Math.max(2.5, f * 0.22).toFixed(1) + '" fill="#ffb347"/>');
 
