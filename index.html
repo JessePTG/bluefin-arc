@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solar and daylight arc</title>
+<meta name="claude:search" content="A short, wide band for one day. The sun rides a daylight arc across the full width, with Earth and the Moon going round it, stars at night and a line naming the regions in darkness now. Sky and warnings for Wixom, MI come from the National Weather Service. A small PTG mark sits top left.">
+<style>
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#0b1424}
+#band{position:absolute;left:0;top:0;width:100%;overflow:hidden;background:#0b1424}
+#band svg{display:block}
+text{font-family:"Helvetica Neue",Helvetica,Arial,sans-serif}
+</style>
+</head>
+<body>
+<div id="band" role="img" aria-label="Solar and daylight arc for the day, with sky and weather warnings"></div>
+<script>
+/* Solar and daylight arc for the Bluefin strip.
+   The strip shows the TOP of the page, so the design is one short, wide band pinned to the top.
+
+   The sun rides a daylight arc across the whole day, from the left edge to the right. Below the
+   horizon the arc is the night: dim, with stars. Earth goes round the sun and the Moon goes round
+   Earth, slowly. Sun times are calculated for any date, so they stay correct indefinitely.
+   Sky and warnings come from the National Weather Service (api.weather.gov) for the point below:
+   the hourly and 12-hour forecasts, and active alerts. Forecasts reach about a week ahead; past that
+   the page shows no weather. If the weather service can't be read, a small amber dot appears at the
+   top right. Requests are plain GETs with no custom headers, so the browser needs no CORS preflight.
+
+   URL options (all optional):
+     ?h=160               band height in pixels, to match the strip exactly
+     ?lat=42.5333         latitude  (default: Wixom, MI)
+     ?lon=-83.5361        longitude (default: Wixom, MI)
+     ?tz=America/Detroit  time zone the timeline is read in
+     ?date=2026-12-29     show that day: its forecast, with no live sun, Earth or Moon
+     ?sky=storm           preview a sky look: clear, partly, overcast, rain, storm or snow
+
+   Plain ES5: no arrow functions, let, const, Promise or fetch.
+   The sky is redrawn once a minute. Earth and the Moon are moved by a slow timer (tick). */
+(function () {
+  'use strict';
+
+  var D2R = Math.PI / 180;
+  var MIN = 60000;
+  var STALE_WX = 3 * 60 * MIN;   // forecast older than this is not shown
+  var STALE_AL = 20 * MIN;       // alerts older than this are not shown
+  var STALE_DAY = 6 * 60 * MIN;  // daily forecast older than this is not used for a date
+  var PLACE = 'WIXOM, MI';       // place name for the top left (the default location)
+  var EARTH_SECS = 90;           // seconds for Earth to go round the sun: slow on purpose
+  var MOON_SECS = 16;            // seconds for the Moon to go round Earth
+  var COMPASS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
+
+  /* Bar colours by sun altitude in degrees. Night is lifted so it is never flat black. */
+  var BAR = [
+    [-18, '#16294d'], [-12, '#213764'], [-6, '#3a4c8c'], [-2, '#8f5a85'],
+    [0, '#e8875e'], [4, '#f7b56c'], [8, '#fbd98e'], [16, '#bfe2ee'], [40, '#e2f2f9']
+  ];
+  /* Backdrop behind the arc. It stays deep blue at night so the stars show. */
+  var WASH = [
+    [-18, '#0f1d3a'], [-12, '#15294f'], [-6, '#213669'], [-2, '#3b2e5e'],
+    [0, '#5a3a55'], [4, '#2b4a6a'], [12, '#1f3d5c'], [40, '#1a3350']
+  ];
+  /* Places for the "dark now" line: a few cities in each region */
+  var REGIONS = [
+    ['NORTH AMERICA', [[42.5, -83.5], [40.7, -74.0], [34.1, -118.2], [19.4, -99.1], [49.3, -123.1]]],
+    ['SOUTH AMERICA', [[-23.5, -46.6], [-12.0, -77.0], [-34.6, -58.4], [4.7, -74.1], [-33.4, -70.7]]],
+    ['EUROPE', [[51.5, -0.1], [48.9, 2.4], [52.5, 13.4], [41.9, 12.5], [38.0, 23.7]]],
+    ['WEST AFRICA', [[6.5, 3.4], [5.6, -0.2], [14.7, -17.4]]],
+    ['EAST AFRICA', [[-1.3, 36.8], [9.0, 38.7], [30.0, 31.2], [15.6, 32.5]]],
+    ['ASIA', [[39.9, 116.4], [28.6, 77.2], [35.7, 139.7], [13.8, 100.5], [25.2, 55.3]]],
+    ['AUSTRALIA', [[-33.9, 151.2], [-31.95, 115.9], [-27.5, 153.0], [-34.9, 138.6]]]
+  ];
+
+  /* URL options */
+  var q = {};
+  (location.search || '').replace(/[?&]([^=&#]+)=([^&#]*)/g, function (m, k, v) {
+    try { q[k] = decodeURIComponent(v.replace(/\+/g, ' ')); } catch (e) { q[k] = v; }
+    return m;
+  });
+  function opt(k, d) { var v = parseFloat(q[k]); return isNaN(v) ? d : v; }
+  var LAT = opt('lat', 42.5333), LON = opt('lon', -83.5361);
+  var LAT4 = LAT.toFixed(4), LON4 = LON.toFixed(4);
+  var TZ = q.tz || 'America/Detroit';
+  var DATE = null, DATE_STR = null;
+  if (q.date && /^\d{4}-\d{2}-\d{2}$/.test(q.date)) {
+    DATE = q.date.split('-').map(Number);
+    if (DATE[1] >= 1 && DATE[1] <= 12 && DATE[2] >= 1 && DATE[2] <= 31) { DATE_STR = q.date; } else { DATE = null; }
+  }
+  var PREVIEW = /^(clear|partly|overcast|rain|storm|snow)$/.test(q.sky || '') ? q.sky : null;
+
+  /* Weather state, filled in by the loaders below */
+  var WX = { hourlyUrl: null, dailyUrl: null, hourlyP: null, dailyP: null, hourlyAt: 0, dailyAt: 0, alerts: null, alertsAt: 0 };
+
+  function mod(x, m) { return ((x % m) + m) % m; }
+  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+  function hex(h) { return [parseInt(h.substr(1, 2), 16), parseInt(h.substr(3, 2), 16), parseInt(h.substr(5, 2), 16)]; }
+  function frac(x) { return x - Math.floor(x); }
+  function rnd(i, k) { return frac(Math.sin(i * 127.1 + k * 311.7) * 43758.5453); }
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+
+  /* Sun declination (radians) and equation of time (minutes) at a UTC instant. */
+  function sunAt(ms) {
+    var T = (ms / 86400000 + 2440587.5 - 2451545) / 36525;
+    var L0 = mod(280.46646 + T * (36000.76983 + T * 0.0003032), 360);
+    var M = (357.52911 + T * (35999.05029 - 0.0001537 * T)) * D2R;
+    var e = 0.016708634 - T * (0.000042037 + 0.0000001267 * T);
+    var C = Math.sin(M) * (1.914602 - T * (0.004817 + 0.000014 * T)) + Math.sin(2 * M) * (0.019993 - 0.000101 * T) + Math.sin(3 * M) * 0.000289;
+    var om = (125.04 - 1934.136 * T) * D2R;
+    var lam = (L0 + C - 0.00569 - 0.00478 * Math.sin(om)) * D2R;
+    var eps0 = 23 + (26 + (21.448 - T * (46.815 + T * (0.00059 - T * 0.001813))) / 60) / 60;
+    var eps = (eps0 + 0.00256 * Math.cos(om)) * D2R;
+    var y = Math.tan(eps / 2); y *= y;
+    var L2 = 2 * L0 * D2R;
+    var eq = (4 / D2R) * (y * Math.sin(L2) - 2 * e * Math.sin(M) + 4 * e * y * Math.sin(M) * Math.cos(L2) - 0.5 * y * y * Math.sin(2 * L2) - 1.25 * e * e * Math.sin(2 * M));
+    return { dec: Math.asin(Math.sin(eps) * Math.sin(lam)), eq: eq };
+  }
+
+  /* Altitude of the sun in degrees above the horizon at a UTC instant, at any place on Earth. */
+  function altAt(latDeg, lonDeg, ms) {
+    var s = sunAt(ms), phi = latDeg * D2R;
+    var solar = mod(mod(ms / 60000, 1440) + 4 * lonDeg + s.eq, 1440);
+    var Hh = (solar - 720) / 4 * D2R;
+    return Math.asin(clamp(Math.sin(phi) * Math.sin(s.dec) + Math.cos(phi) * Math.cos(s.dec) * Math.cos(Hh), -1, 1)) / D2R;
+  }
+  /* Altitude of the sun at the chosen place */
+  function sunAlt(ms) { return altAt(LAT, LON, ms); }
+  /* Compass bearing of the sun in degrees clockwise from north, at the chosen place */
+  function sunAzimuth(ms) {
+    var s = sunAt(ms), phi = LAT * D2R;
+    var solar = mod(mod(ms / 60000, 1440) + 4 * LON + s.eq, 1440);
+    var Hh = (solar - 720) / 4 * D2R;
+    return mod(Math.atan2(Math.sin(Hh), Math.cos(Hh) * Math.sin(phi) - Math.tan(s.dec) * Math.cos(phi)) / D2R + 180, 360);
+  }
+  function compass(deg) { return COMPASS[Math.round(mod(deg, 360) / 22.5) % 16]; }
+
+  /* UTC instant the sun's altitude is h0 degrees, rising or setting, on the UTC day starting at dayStart. */
+  function eventMs(dayStart, h0, rising) {
+    var phi = LAT * D2R, tt = dayStart + (720 - 4 * LON) * 60000, i, s, cosH, H0, noon;
+    for (i = 0; i < 4; i++) {
+      s = sunAt(tt);
+      cosH = (Math.sin(h0 * D2R) - Math.sin(phi) * Math.sin(s.dec)) / (Math.cos(phi) * Math.cos(s.dec));
+      if (cosH > 1 || cosH < -1) return null;
+      H0 = Math.acos(cosH) / D2R;
+      noon = 720 - 4 * LON - s.eq;
+      tt = dayStart + (rising ? noon - 4 * H0 : noon + 4 * H0) * 60000;
+    }
+    return tt;
+  }
+  function noonMs(dayStart) {
+    var tt = dayStart + (720 - 4 * LON) * 60000, i;
+    for (i = 0; i < 3; i++) tt = dayStart + (720 - 4 * LON - sunAt(tt).eq) * 60000;
+    return tt;
+  }
+
+  /* Wall-clock parts of a UTC instant in the chosen time zone. */
+  function tzParts(ms) {
+    var o = {}, parts, i, d;
+    try {
+      parts = new Intl.DateTimeFormat('en-US', { timeZone: TZ, hour12: false, year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' }).formatToParts(new Date(ms));
+      for (i = 0; i < parts.length; i++) o[parts[i].type] = parseInt(parts[i].value, 10);
+      return { y: o.year, mo: o.month, d: o.day, h: o.hour % 24, mi: o.minute, s: o.second };
+    } catch (err) {
+      d = new Date(ms);
+      return { y: d.getFullYear(), mo: d.getMonth() + 1, d: d.getDate(), h: d.getHours(), mi: d.getMinutes(), s: d.getSeconds() };
+    }
+  }
+  function tzOffset(ms) {
+    var p = tzParts(ms);
+    return Date.UTC(p.y, p.mo - 1, p.d, p.h, p.mi, p.s) - Math.floor(ms / 1000) * 1000;
+  }
+  /* UTC instant of local midnight at the start of a calendar date. */
+  function localMidnight(y, mo, d) {
+    var g = Date.UTC(y, mo - 1, d);
+    return g - tzOffset(g - tzOffset(g));
+  }
+  function fmtTime(ms) {
+    if (ms === null || ms === undefined) return '\u2013';
+    try {
+      return new Intl.DateTimeFormat('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit' }).format(new Date(ms)).replace(/\s+/g, ' ');
+    } catch (err) {
+      var d = new Date(ms), h = d.getHours();
+      return (h % 12 || 12) + ':' + pad2(d.getMinutes()) + ' ' + (h < 12 ? 'AM' : 'PM');
+    }
+  }
+  function dateLabel(ms) {
+    try {
+      return new Intl.DateTimeFormat('en-US', { timeZone: TZ, weekday: 'short', month: 'short', day: 'numeric' }).format(new Date(ms)).toUpperCase().replace(',', '');
+    } catch (err) {
+      return new Date(ms).toDateString().toUpperCase();
+    }
+  }
+  /* Milliseconds for an ISO time such as 2026-12-28T11:00:00-05:00. Returns null if it can't be read. */
+  function isoMs(s) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/.exec(String(s || '')), off = 0, sign, digits;
+    if (!m) return null;
+    if (m[7] && m[7] !== 'Z') {
+      sign = m[7].charAt(0) === '-' ? -1 : 1;
+      digits = m[7].replace(/[^0-9]/g, '');
+      off = sign * (parseInt(digits.substr(0, 2), 10) * 60 + parseInt(digits.substr(2, 2), 10));
+    }
+    return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)) - off * MIN;
+  }
+  /* A length of time as "4 H 28 M", or "42 MIN" under an hour */
+  function durStr(ms) {
+    var m = Math.max(0, Math.round(ms / MIN)), h = Math.floor(m / 60);
+    return h > 0 ? h + ' H ' + pad2(m % 60) + ' M' : m + ' MIN';
+  }
+
+  /* Colour for a sun altitude, read from a list of [altitude, colour] stops. */
+  function ramp(stops, a) {
+    var i, t, A, B, c = [], k;
+    if (a <= stops[0][0]) return stops[0][1];
+    for (i = 0; i < stops.length - 1; i++) {
+      if (a <= stops[i + 1][0]) {
+        t = (a - stops[i][0]) / (stops[i + 1][0] - stops[i][0]);
+        A = hex(stops[i][1]); B = hex(stops[i + 1][1]);
+        for (k = 0; k < 3; k++) c.push(Math.round(A[k] + (B[k] - A[k]) * t));
+        return 'rgb(' + c.join(',') + ')';
+      }
+    }
+    return stops[stops.length - 1][1];
+  }
+  /* 0 in daylight, 1 well after dark. Stars use this so they fade in and out with the sky. */
+  function darkAt(ms) { return clamp((-sunAlt(ms) - 1) / 7, 0, 1); }
+  /* Regions in darkness at this instant: the sun is below -6 degrees at two thirds or more of their cities */
+  function darkRegions(ms) {
+    var out = [], r, i, pts, n;
+    for (r = 0; r < REGIONS.length; r++) {
+      pts = REGIONS[r][1];
+      n = 0;
+      for (i = 0; i < pts.length; i++) { if (altAt(pts[i][0], pts[i][1], ms) < -6) n++; }
+      if (n * 3 >= pts.length * 2) out.push(REGIONS[r][0]);
+    }
+    return out;
+  }
+
+  /* Angles, in degrees, for Earth round the sun and the Moon round Earth at a given instant */
+  function orbitAngles(ms) {
+    var s = ms / 1000;
+    return { e: mod(s / EARTH_SECS, 1) * 360, m: mod(s / MOON_SECS, 1) * 360 };
+  }
+  /* Moves Earth and the Moon on the live sun. Runs every 150 ms; only two attributes change. */
+  function tick() {
+    var a = orbitAngles(Date.now()), e = document.getElementById('earthOrbit'), m = document.getElementById('moonOrbit');
+    if (e) e.setAttribute('transform', 'rotate(' + a.e.toFixed(2) + ')');
+    if (m) m.setAttribute('transform', 'rotate(' + a.m.toFixed(2) + ')');
+  }
+
+  /* Weather loaders. Plain GET requests with no custom headers. */
+  function getJSON(url, cb) {
+    var x, done = false;
+    try { x = new XMLHttpRequest(); } catch (e) { cb(null); return; }
+    x.open('GET', url, true);
+    x.onreadystatechange = function () {
+      var d = null;
+      if (x.readyState !== 4 || done) return;
+      done = true;
+      if (x.status === 200) { try { d = JSON.parse(x.responseText); } catch (err) { d = null; } }
+      cb(d);
+    };
+    try { x.send(null); } catch (e2) { if (!done) { done = true; cb(null); } }
+  }
+  function loadPoints() {
+    getJSON('https://api.weather.gov/points/' + LAT4 + ',' + LON4, function (d) {
+      var p = d && d.properties;
+      if (p && p.forecast && p.forecastHourly) {
+        WX.dailyUrl = p.forecast;
+        WX.hourlyUrl = p.forecastHourly;
+        loadForecast();
+      } else {
+        setTimeout(loadPoints, 5 * MIN);
+      }
+    });
+  }
+  function loadForecast() {
+    if (!WX.hourlyUrl || !WX.dailyUrl) { loadPoints(); return; }
+    getJSON(WX.hourlyUrl, function (d) {
+      if (d && d.properties && d.properties.periods) { WX.hourlyP = d.properties.periods; WX.hourlyAt = Date.now(); draw(); }
+    });
+    getJSON(WX.dailyUrl, function (d) {
+      if (d && d.properties && d.properties.periods) { WX.dailyP = d.properties.periods; WX.dailyAt = Date.now(); draw(); }
+    });
+  }
+  function loadAlerts() {
+    getJSON('https://api.weather.gov/alerts/active?status=actual&point=' + LAT4 + ',' + LON4, function (d) {
+      var list = [], i, p;
+      if (!d || !d.features) return;
+      for (i = 0; i < d.features.length; i++) {
+        p = d.features[i] && d.features[i].properties;
+        if (p && (!p.status || p.status === 'Actual')) list.push(p);
+      }
+      WX.alerts = list;
+      WX.alertsAt = Date.now();
+      draw();
+    });
+  }
+
+  /* The forecast period that covers a given instant */
+  function periodAt(list, now) {
+    var i, a, b;
+    if (!list) return null;
+    for (i = 0; i < list.length; i++) {
+      a = isoMs(list[i].startTime);
+      b = isoMs(list[i].endTime);
+      if (a !== null && b !== null && now >= a && now < b) return list[i];
+    }
+    return null;
+  }
+  /* The daytime and night periods that start on a local date, YYYY-MM-DD */
+  function dayPeriods(ds, now) {
+    var r = { day: null, night: null }, i, p;
+    if (!ds || !WX.dailyP || now - WX.dailyAt > STALE_DAY) return r;
+    for (i = 0; i < WX.dailyP.length; i++) {
+      p = WX.dailyP[i];
+      if (String(p.startTime || '').substr(0, 10) === ds) {
+        if (p.isDaytime) { if (!r.day) r.day = p; }
+        else if (!r.night) r.night = p;
+      }
+    }
+    return r;
+  }
+  /* Sky look from a forecast sentence, with any thunderstorm alert taking priority */
+  function skyFrom(text, alerts) {
+    var t = String(text || ''), i;
+    if (alerts) {
+      for (i = 0; i < alerts.length; i++) {
+        if (/thunder|tornado/i.test(String(alerts[i].event || ''))) return 'storm';
+      }
+    }
+    if (/thunder/i.test(t)) return 'storm';
+    if (/snow|sleet|flurr|freez|\bice\b|wintry|blizzard/i.test(t)) return 'snow';
+    if (/rain|shower|drizzle/i.test(t)) return 'rain';
+    if (/partly/i.test(t)) return 'partly';
+    if (/cloudy|overcast|fog|haze|smoke|mist/i.test(t)) return 'overcast';
+    return 'clear';
+  }
+  /* The most serious alert still in force, as a short banner */
+  function topAlert(list, now) {
+    var best = null, bestRank = 99, n = 0, i, p, end, ev, sev, rank, red;
+    if (!list) return null;
+    for (i = 0; i < list.length; i++) {
+      p = list[i];
+      end = isoMs(p.expires || p.ends || '');
+      if (end !== null && end <= now) continue;
+      n++;
+      ev = String(p.event || 'Alert');
+      sev = { Extreme: 0, Severe: 1, Moderate: 2, Minor: 3 }[p.severity];
+      if (sev === undefined) sev = 4;
+      rank = sev * 10 + (/warning/i.test(ev) ? 0 : /watch/i.test(ev) ? 1 : 2);
+      if (rank < bestRank) { bestRank = rank; best = { ev: ev, end: end }; }
+    }
+    if (!best) return null;
+    red = /warning|tornado|extreme|severe/i.test(best.ev);
+    return {
+      text: best.ev.toUpperCase() + (best.end !== null ? ' UNTIL ' + fmtTime(best.end) : '') + (n > 1 ? '  +' + (n - 1) : ''),
+      color: red ? '#ff8a7a' : '#ffb347'
+    };
+  }
+
+  /* A line of text with a dark outline, so it reads over stars, clouds and the arc */
+  function txt(x, y, anchor, size, weight, spacing, fill, opacity, s) {
+    return '<text x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" text-anchor="' + anchor + '" font-size="' + size.toFixed(1) + '" font-weight="' + weight + '" letter-spacing="' + spacing + '" fill="' + fill + '" fill-opacity="' + opacity + '" stroke="#0b1424" stroke-width="2.2" paint-order="stroke">' + esc(s) + '</text>';
+  }
+
+  /* Clouds, rain, snow or storm drawn across the top of the arc */
+  function skyLayer(o, W, H, yTop, wx) {
+    var i, cx, cy, x, y, fill, op;
+    if (wx === 'clear') return;
+    fill = wx === 'storm' ? '#1b2333' : '#c9d3e0';
+    op = wx === 'storm' ? 0.6 : wx === 'overcast' ? 0.22 : wx === 'partly' ? 0.1 : 0.34;
+    for (i = 0; i < 9; i++) {
+      cx = W * (i + 0.5) / 9;
+      cy = yTop - H * 0.03 + (i % 3) * H * 0.03;
+      o.push('<ellipse cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) + '" rx="' + (W * 0.085).toFixed(1) + '" ry="' + (H * 0.13).toFixed(1) + '" fill="' + fill + '" fill-opacity="' + op + '"/>');
+    }
+    if (wx === 'rain' || wx === 'storm' || wx === 'snow') {
+      for (i = 0; i < 40; i++) {
+        x = W * frac(i * 0.618034);
+        y = yTop + H * 0.05 + H * 0.26 * frac(i * 0.381966);
+        if (wx === 'snow') {
+          o.push('<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="' + Math.max(1.2, H * 0.008).toFixed(1) + '" fill="#eef4ff" fill-opacity="0.85"/>');
+        } else {
+          o.push('<line x1="' + x.toFixed(1) + '" y1="' + y.toFixed(1) + '" x2="' + (x - H * 0.05).toFixed(1) + '" y2="' + (y + H * 0.12).toFixed(1) + '" stroke="#9fb4cc" stroke-opacity="0.5" stroke-width="1"/>');
+        }
+      }
+    }
+  }
+
+  /* Band size: a strip-shaped window fills its height; otherwise one tenth of the width. */
+  function size() {
+    var vw = window.innerWidth || document.documentElement.clientWidth || 1920;
+    var vh = window.innerHeight || document.documentElement.clientHeight || 160;
+    var h = parseFloat(q.h);
+    if (!(h > 0)) h = (vw / vh >= 3.2) ? vh : Math.round(vw / 10);
+    return { w: Math.round(vw), h: Math.max(60, Math.round(h)) };
+  }
+
+  function draw() {
+    var sz = size(), W = sz.w, H = sz.h, now = Date.now();
+    var viewing = DATE !== null;
+    var P = viewing ? { y: DATE[0], mo: DATE[1], d: DATE[2] } : tzParts(now);
+    var mid = localMidnight(P.y, P.mo, P.d), end = localMidnight(P.y, P.mo, P.d + 1), span = end - mid;
+    var day0 = Date.UTC(P.y, P.mo - 1, P.d);
+    var f = clamp(H * 0.085, 10, 40), pad = clamp(H * 0.035, 3, 12);
+    var x0 = pad * 2.2, x1 = W - pad * 2.2, IW = x1 - x0;
+    var yTop = H * 0.33, y0 = H * 0.6, yB0 = H * 0.74, yB1 = yB0 + Math.max(8, H * 0.09);
+    var dipMax = clamp(H * 0.09, 6, 18);
+    var fs = f * 0.72;
+    /* Top band, three rows: left (PTG, the place and daylight, the golden hour), right (the sun now, the next event, the weather), centre (dark now, or the date). Sun-event labels are kept below it. */
+    var hy1 = pad + f * 0.8, hy2 = hy1 + f * 0.9, hy3 = hy2 + f * 0.9, headerBottom = hy3 + fs * 0.25;
+    var noon = noonMs(day0), noonAlt = sunAlt(noon);
+    var aMax = Math.max(10, noonAlt + 3);
+    var rise = eventMs(day0, -0.833, true), set = eventMs(day0, -0.833, false);
+    var dawn = eventMs(day0, -6, true), dusk = eventMs(day0, -6, false);
+    var g1 = eventMs(day0, 6, true), g2 = eventMs(day0, 6, false);
+    var nowAlt = viewing ? 0 : sunAlt(now);
+    var wx = 'clear', pill = null, dot = false, cur = null, hasWx = false, alertsOk = false, dp = null;
+    var ev = [], rowOk = [], placedAt = [[], [], []], rowBase, fe, kept, j, clash;
+    var samples = [], day = [], gold = [], night = [];
+    var o = [], i, k, m, h, t, tx, lab, anchor, r, sx, sy, sr, so, dk, nS, nB, nBig, pw, ph;
+    var sunX = 0, sunY = 0, sunOp = 1, rad = 0, ang = null, RE = 0, RM = 0, rEarth = 0, rMoon = 0;
+    var cands, nextMs = null, nextLab = '', rA, rB, rC, wind, dayFc, darkNow = [], rightLines;
+
+    function X(ms) { return x0 + (ms - mid) / span * IW; }
+    /* Above the horizon, height follows the true altitude. Below it, night dips in a compressed curve
+       so the whole day fits the band and the midnight dip stays just under the horizon. */
+    function Y(a) { return a >= 0 ? y0 - a / aMax * (y0 - yTop) : y0 + dipMax * (-a) / (-a + 10); }
+    function add(ms, label, color, prio) {
+      if (ms !== null && ms >= mid && ms <= end) ev.push({ x: X(ms), label: label, color: color, prio: prio });
+    }
+    function lineOf(run) {
+      var s = '', n;
+      for (n = 0; n < run.length; n++) s += (n ? 'L' : 'M') + run[n][0].toFixed(1) + ' ' + Y(run[n][1]).toFixed(1);
+      return s;
+    }
+    function areaOf(run) {
+      return lineOf(run) + 'L' + run[run.length - 1][0].toFixed(1) + ' ' + y0.toFixed(1) + 'L' + run[0][0].toFixed(1) + ' ' + y0.toFixed(1) + 'Z';
+    }
+    /* Runs of samples where test holds, each extended by one sample at either end so the arc joins up */
+    function runs(test) {
+      var out = [], cur2 = null, n, inside;
+      for (n = 0; n < samples.length; n++) {
+        inside = test(samples[n][1]);
+        if (inside && !cur2) { cur2 = []; if (n > 0) cur2.push(samples[n - 1]); }
+        if (cur2) cur2.push(samples[n]);
+        if (!inside && cur2) { out.push(cur2); cur2 = null; }
+      }
+      if (cur2) out.push(cur2);
+      return out;
+    }
+
+    /* Sky: the live forecast for today, or the forecast for the chosen day */
+    if (viewing) {
+      dp = dayPeriods(DATE_STR, now);
+      if (dp.day || dp.night) wx = skyFrom((dp.day || dp.night).shortForecast, null);
+    } else {
+      cur = periodAt(WX.hourlyP, now);
+      hasWx = !!cur && now - WX.hourlyAt < STALE_WX;
+      alertsOk = !!WX.alerts && now - WX.alertsAt < STALE_AL;
+      if (hasWx || alertsOk) wx = skyFrom(hasWx ? cur.shortForecast : '', alertsOk ? WX.alerts : null);
+      if (alertsOk) pill = topAlert(WX.alerts, now);
+      dot = !(hasWx && alertsOk);
+    }
+    if (PREVIEW) wx = PREVIEW;
+
+    /* Sun events for the arc labels */
+    add(rise, 'SUNRISE ' + fmtTime(rise), '#ffd28a', 0);
+    add(set, 'SUNSET ' + fmtTime(set), '#ffd28a', 0);
+    add(dawn, 'DAWN ' + fmtTime(dawn), '#b9c4f0', 1);
+    add(dusk, 'DUSK ' + fmtTime(dusk), '#b9c4f0', 1);
+    if (rise !== null && g1 !== null) add((rise + g1) / 2, 'GOLDEN HOUR', '#ffb347', 2);
+    if (g2 !== null && set !== null) add((g2 + set) / 2, 'GOLDEN HOUR', '#ffb347', 2);
+    /* Label rows sit above the arc and below the top band. Sunrise and sunset are placed first. A label
+       that would touch another label, or the top band, is left out, so no two words ever sit on each other. */
+    rowBase = [y0 - f * 0.55, y0 - f * 1.8, y0 - f * 3.05];
+    fe = f * 0.78;
+    for (k = 0; k < 3; k++) rowOk.push(rowBase[k] - fe * 0.78 >= headerBottom + 1);
+    ev.sort(function (a, b) { return a.prio - b.prio || a.x - b.x; });
+    kept = [];
+    for (i = 0; i < ev.length; i++) {
+      ev[i].w = ev[i].label.length * f * 0.66 + 8;
+      ev[i].row = -1;
+      for (k = 0; k < 3 && ev[i].row < 0; k++) {
+        if (!rowOk[k]) continue;
+        clash = false;
+        for (j = 0; j < placedAt[k].length; j++) {
+          if (ev[i].x - ev[i].w / 2 < placedAt[k][j][1] && placedAt[k][j][0] < ev[i].x + ev[i].w / 2) { clash = true; break; }
+        }
+        if (!clash) { ev[i].row = k; placedAt[k].push([ev[i].x - ev[i].w / 2, ev[i].x + ev[i].w / 2]); }
+      }
+      if (ev[i].row >= 0) kept.push(ev[i]);
+    }
+    ev = kept;
+
+    /* Sun altitude every two minutes across the whole day. The arch starts and ends at the sunrise and
+       sunset the labels show: the sun's top edge, at -0.833 degrees. */
+    for (t = mid; t <= end; t += 120000) samples.push([X(t), sunAlt(t)]);
+    day = runs(function (a) { return a >= -0.833; });
+    night = runs(function (a) { return a < -0.833; });
+    gold = runs(function (a) { return a >= -0.833 && a <= 6; });
+
+    /* The sun's place on the arc, live view only */
+    if (!viewing) {
+      sunX = X(now);
+      sunY = Y(nowAlt);
+      rad = Math.max(4, H * 0.085) * (nowAlt >= 0 ? 1 : 0.55);
+      sunOp = nowAlt >= 0 ? (wx === 'clear' ? 1 : 0.4) : 0.35;
+    }
+
+    /* Readout text. Right column: now, next event, weather, regions in darkness. Live view only, except the forecast. */
+    if (!viewing) {
+      cands = [[rise, 'SUNRISE'], [set, 'SUNSET'], [eventMs(day0 + 86400000, -0.833, true), 'SUNRISE']];
+      for (i = 0; i < cands.length; i++) {
+        if (cands[i][0] !== null && cands[i][0] > now) { nextMs = cands[i][0]; nextLab = cands[i][1]; break; }
+      }
+      rA = 'NOW ' + fmtTime(now) + ' \u00B7 SUN ' + (nowAlt >= 0 ? Math.round(nowAlt) + '\u00B0 UP, ' + compass(sunAzimuth(now)) : Math.round(-nowAlt) + '\u00B0 BELOW');
+      rB = nextMs !== null ? 'NEXT ' + nextLab + ' IN ' + durStr(nextMs - now) : '';
+      if (hasWx) {
+        wind = ((cur.windDirection || '') + ' ' + String(cur.windSpeed || '').toUpperCase()).replace(/^\s+|\s+$/g, '');
+        rC = String(cur.shortForecast || '').toUpperCase() + ' ' + cur.temperature + '\u00B0' + (cur.temperatureUnit || 'F') + (wind ? ' \u00B7 WIND ' + wind : '');
+      } else {
+        rC = 'WEATHER NOT READ';
+      }
+      darkNow = darkRegions(now);
+    } else {
+      dayFc = dp.day || dp.night;
+      rA = 'FORECAST ' + (dayFc ? String(dayFc.shortForecast || '').toUpperCase() + ' ' + dayFc.temperature + '\u00B0' + (dayFc.temperatureUnit || 'F') : 'NOT AVAILABLE');
+      rB = 'SUNRISE ' + fmtTime(rise) + ' \u00B7 SUNSET ' + fmtTime(set);
+      rC = '';
+    }
+    rightLines = [rA, rB, rC];
+
+    /* Backdrop, gradients and stars. Stars fade in with darkness at their own time of day. */
+    o.push('<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '">');
+    o.push('<defs>');
+    o.push('<linearGradient id="bar" x1="0" y1="0" x2="1" y2="0">');
+    for (m = 0; m <= 1440; m += 20) o.push('<stop offset="' + (m / 14.4).toFixed(2) + '%" stop-color="' + ramp(BAR, sunAlt(mid + span * m / 1440)) + '"/>');
+    o.push('</linearGradient>');
+    o.push('<linearGradient id="wash" x1="0" y1="0" x2="1" y2="0">');
+    for (m = 0; m <= 1440; m += 20) o.push('<stop offset="' + (m / 14.4).toFixed(2) + '%" stop-color="' + ramp(WASH, sunAlt(mid + span * m / 1440)) + '"/>');
+    o.push('</linearGradient>');
+    o.push('<linearGradient id="arcFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffd28a" stop-opacity="0.32"/><stop offset="1" stop-color="#ffd28a" stop-opacity="0.03"/></linearGradient>');
+    o.push('<linearGradient id="nightFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a4c8c" stop-opacity="0.5"/><stop offset="1" stop-color="#3a4c8c" stop-opacity="0.12"/></linearGradient>');
+    o.push('<radialGradient id="sunG"><stop offset="0" stop-color="#fffbe8" stop-opacity="0.9"/><stop offset="1" stop-color="#ffc56a" stop-opacity="0"/></radialGradient>');
+    o.push('</defs>');
+
+    o.push('<rect width="' + W + '" height="' + H + '" fill="#0b1424"/>');
+    o.push('<rect x="0" y="0" width="' + W + '" height="' + yB0.toFixed(1) + '" fill="url(#wash)"/>');
+    nS = Math.floor(W / 12);
+    for (i = 0; i < nS; i++) {
+      sx = x0 + rnd(i, 1) * IW;
+      dk = darkAt(mid + (sx - x0) / IW * span);
+      if (dk < 0.05) continue;
+      sy = pad * 2 + rnd(i, 2) * Math.max(4, y0 - pad * 4 - H * 0.02);
+      sr = (0.35 + rnd(i, 3) * 0.9) * Math.max(0.8, H / 120);
+      so = (0.25 + rnd(i, 4) * 0.75) * dk;
+      o.push('<circle cx="' + sx.toFixed(1) + '" cy="' + sy.toFixed(1) + '" r="' + sr.toFixed(2) + '" fill="#ffffff" fill-opacity="' + so.toFixed(2) + '"/>');
+    }
+    /* A few brighter stars, so the dark hours read as night at a glance */
+    nBig = Math.floor(W / 80);
+    for (i = 0; i < nBig; i++) {
+      sx = x0 + rnd(i, 9) * IW;
+      dk = darkAt(mid + (sx - x0) / IW * span);
+      if (dk < 0.05) continue;
+      sy = pad * 2 + rnd(i, 10) * Math.max(4, y0 - pad * 4 - H * 0.02);
+      sr = (0.9 + rnd(i, 11) * 0.7) * Math.max(0.8, H / 120);
+      so = (0.6 + rnd(i, 12) * 0.4) * dk;
+      o.push('<circle cx="' + sx.toFixed(1) + '" cy="' + sy.toFixed(1) + '" r="' + sr.toFixed(2) + '" fill="#ffffff" fill-opacity="' + so.toFixed(2) + '"/>');
+    }
+
+    /* Frame, horizon and the faint PTG mark in the content */
+    o.push('<rect x="' + pad.toFixed(1) + '" y="' + pad.toFixed(1) + '" width="' + (W - 2 * pad).toFixed(1) + '" height="' + (H - 2 * pad).toFixed(1) + '" rx="' + (f * 0.4).toFixed(1) + '" fill="none" stroke="#f4f1e8" stroke-opacity="0.2"/>');
+    o.push('<line x1="' + x0.toFixed(1) + '" y1="' + y0.toFixed(1) + '" x2="' + x1.toFixed(1) + '" y2="' + y0.toFixed(1) + '" stroke="#f4f1e8" stroke-opacity="0.22"/>');
+    o.push('<text x="' + (W * 0.84).toFixed(1) + '" y="' + (H * 0.7).toFixed(1) + '" text-anchor="middle" font-size="' + (H * 0.62).toFixed(1) + '" font-weight="900" fill="#ffffff" fill-opacity="0.035">PTG</text>');
+
+    /* Arc: the day as a bright arch, the night below the horizon as a dim arch with a faint fill */
+    for (k = 0; k < night.length; k++) o.push('<path d="' + areaOf(night[k]) + '" fill="url(#nightFill)"/>');
+    for (k = 0; k < day.length; k++) o.push('<path d="' + areaOf(day[k]) + '" fill="url(#arcFill)"/>');
+    for (k = 0; k < night.length; k++) o.push('<path d="' + lineOf(night[k]) + '" fill="none" stroke="#c9d7f7" stroke-opacity="0.5" stroke-width="' + Math.max(1, H * 0.009).toFixed(2) + '" stroke-linecap="round"/>');
+    for (k = 0; k < day.length; k++) o.push('<path d="' + lineOf(day[k]) + '" fill="none" stroke="#f4f1e8" stroke-opacity="0.85" stroke-width="' + Math.max(1.2, H * 0.011).toFixed(2) + '" stroke-linejoin="round" stroke-linecap="round"/>');
+    for (k = 0; k < gold.length; k++) o.push('<path d="' + lineOf(gold[k]) + '" fill="none" stroke="#ffb347" stroke-width="' + Math.max(2.4, H * 0.03).toFixed(2) + '" stroke-linecap="round"/>');
+    if (noon >= mid && noon <= end) {
+      o.push('<circle cx="' + X(noon).toFixed(1) + '" cy="' + Y(noonAlt).toFixed(1) + '" r="' + Math.max(2.5, H * 0.02).toFixed(1) + '" fill="#ffffff"/>');
+    }
+    skyLayer(o, W, H, yTop, wx);
+
+    /* Timeline bar: the whole local day, with stars in the dark hours */
+    o.push('<rect x="' + x0.toFixed(1) + '" y="' + yB0.toFixed(1) + '" width="' + IW.toFixed(1) + '" height="' + (yB1 - yB0).toFixed(1) + '" rx="' + (f * 0.25).toFixed(1) + '" fill="url(#bar)"/>');
+    nB = Math.floor(W / 22);
+    for (i = 0; i < nB; i++) {
+      sx = x0 + rnd(i, 5) * IW;
+      dk = darkAt(mid + (sx - x0) / IW * span);
+      if (dk < 0.05) continue;
+      sy = yB0 + rnd(i, 6) * (yB1 - yB0);
+      sr = 0.5 + rnd(i, 7) * 0.6;
+      so = (0.5 + rnd(i, 8) * 0.5) * dk;
+      o.push('<circle cx="' + sx.toFixed(1) + '" cy="' + sy.toFixed(1) + '" r="' + sr.toFixed(2) + '" fill="#ffffff" fill-opacity="' + so.toFixed(2) + '"/>');
+    }
+    for (h = 0; h <= 24; h += 3) {
+      tx = X(mid + span * h / 24);
+      o.push('<line x1="' + tx.toFixed(1) + '" y1="' + yB1.toFixed(1) + '" x2="' + tx.toFixed(1) + '" y2="' + (yB1 + 3).toFixed(1) + '" stroke="#f4f1e8" stroke-opacity="0.45"/>');
+      if (h === 12) continue;   // noon is labelled below as SOLAR NOON, with its time
+      lab = (h === 0 || h === 24) ? '12A' : h < 12 ? h + 'A' : (h - 12) + 'P';
+      anchor = h === 0 ? 'start' : h === 24 ? 'end' : 'middle';
+      o.push('<text x="' + tx.toFixed(1) + '" y="' + (yB1 + f * 1.2).toFixed(1) + '" text-anchor="' + anchor + '" font-size="' + fs.toFixed(1) + '" fill="#f4f1e8" fill-opacity="0.6">' + lab + '</text>');
+    }
+    o.push('<text x="' + X(noon).toFixed(1) + '" y="' + (yB1 + f * 1.2).toFixed(1) + '" text-anchor="middle" font-size="' + fs.toFixed(1) + '" font-weight="700" letter-spacing="0.04em" fill="#ffd28a" fill-opacity="0.95">SOLAR NOON ' + esc(fmtTime(noon)) + '</text>');
+
+    /* The sun on the arc, with Earth going round it and the Moon going round Earth. Only the two
+       orbit angles move, through tick(). Drawn under the labels, so the words stay on top. */
+    if (!viewing) {
+      o.push('<line x1="' + sunX.toFixed(1) + '" y1="' + (yB0 - 3).toFixed(1) + '" x2="' + sunX.toFixed(1) + '" y2="' + (yB1 + 3).toFixed(1) + '" stroke="#ffffff" stroke-width="2"/>');
+      o.push('<circle cx="' + sunX.toFixed(1) + '" cy="' + sunY.toFixed(1) + '" r="' + (rad * 2.4).toFixed(1) + '" fill="url(#sunG)" fill-opacity="' + (nowAlt >= 0 ? (wx === 'clear' ? 1 : 0.35) : 0.25) + '"/>');
+      o.push('<circle cx="' + sunX.toFixed(1) + '" cy="' + sunY.toFixed(1) + '" r="' + rad.toFixed(1) + '" fill="#fff3cf" fill-opacity="' + sunOp + '" stroke="#ffd28a" stroke-width="1.5"/>');
+      ang = orbitAngles(now);
+      RE = H * 0.2; RM = H * 0.075; rEarth = Math.max(2.2, H * 0.03); rMoon = Math.max(1.2, H * 0.016);
+      o.push('<g transform="translate(' + sunX.toFixed(1) + ' ' + sunY.toFixed(1) + ')" opacity="' + (nowAlt >= 0 ? 1 : 0.5) + '">');
+      o.push('<circle r="' + RE.toFixed(1) + '" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="0.8"/>');
+      o.push('<g id="earthOrbit" transform="rotate(' + ang.e.toFixed(2) + ')"><g transform="translate(' + RE.toFixed(1) + ' 0)">');
+      o.push('<circle r="' + RM.toFixed(1) + '" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="0.6"/>');
+      o.push('<circle r="' + rEarth.toFixed(1) + '" fill="#4a9fe0" stroke="#bfe6ff" stroke-width="0.6"/>');
+      o.push('<g id="moonOrbit" transform="rotate(' + ang.m.toFixed(2) + ')"><circle cx="' + RM.toFixed(1) + '" cy="0" r="' + rMoon.toFixed(2) + '" fill="#d7dce6"/></g>');
+      o.push('</g></g></g>');
+    }
+
+    /* Event labels on the arc, above the bar */
+    for (k = 0; k < ev.length; k++) {
+      o.push('<line x1="' + ev[k].x.toFixed(1) + '" y1="' + yB0.toFixed(1) + '" x2="' + ev[k].x.toFixed(1) + '" y2="' + yB1.toFixed(1) + '" stroke="#ffffff" stroke-opacity="0.9" stroke-width="1.5"/>');
+      o.push('<text x="' + ev[k].x.toFixed(1) + '" y="' + rowBase[ev[k].row].toFixed(1) + '" text-anchor="middle" font-size="' + (f * 0.78).toFixed(1) + '" font-weight="700" letter-spacing="0.04em" fill="' + ev[k].color + '" stroke="#0b1424" stroke-width="3" paint-order="stroke">' + esc(ev[k].label) + '</text>');
+    }
+
+    /* Top band, three rows. Left: PTG, the place and daylight, the golden hour. Right: the sun now, the next
+       event, the weather. Centre: the dark-now line (or the date, on a chosen day). Sun labels are kept clear of it. */
+    o.push(txt(x0, hy1, 'start', f * 1.05, 800, '0.2em', '#5fd0c2', 1, 'PTG'));
+    if (rise !== null && set !== null) o.push(txt(x0, hy2, 'start', fs, 700, '0.06em', '#f4f1e8', 0.85, PLACE + ' \u00B7 ' + durStr(set - rise) + ' OF DAYLIGHT'));
+    if (g2 !== null && set !== null) o.push(txt(x0, hy3, 'start', fs, 700, '0.06em', '#ffd28a', 0.9, 'GOLDEN HOUR ' + fmtTime(g2) + '\u2013' + fmtTime(set)));
+    for (k = 0; k < rightLines.length; k++) {
+      if (rightLines[k]) o.push(txt(x1 - f * 0.9, [hy1, hy2, hy3][k], 'end', fs, 700, '0.06em', k === 1 ? '#ffd28a' : '#f4f1e8', 0.9, rightLines[k]));
+    }
+    if (dot) o.push('<circle cx="' + (x1 - f * 0.2).toFixed(1) + '" cy="' + (hy1 - f * 0.6).toFixed(1) + '" r="' + Math.max(2.5, f * 0.22).toFixed(1) + '" fill="#ffb347"/>');
+
+    /* Any active warning, centred in the second row */
+    if (pill) {
+      pw = pill.text.length * f * 0.52 + f * 1.4;
+      ph = f * 1.4;
+      o.push('<rect x="' + (W / 2 - pw / 2).toFixed(1) + '" y="' + (hy2 - ph / 2).toFixed(1) + '" width="' + pw.toFixed(1) + '" height="' + ph.toFixed(1) + '" rx="' + (ph / 2).toFixed(1) + '" fill="' + pill.color + '"/>');
+      o.push('<text x="' + (W / 2).toFixed(1) + '" y="' + (hy2 + f * 0.36).toFixed(1) + '" text-anchor="middle" font-size="' + (f * 0.72).toFixed(1) + '" font-weight="700" letter-spacing="0.04em" fill="#0b1424">' + esc(pill.text) + '</text>');
+    }
+    /* Centre of the first row: the date on a chosen day, otherwise the regions in darkness now */
+    if (viewing) o.push(txt(W / 2, hy1, 'middle', f * 0.9, 700, '0.08em', '#f4f1e8', 0.95, dateLabel(day0 + 12 * 3600000)));
+    else if (darkNow.length) o.push(txt(W / 2, hy1, 'middle', fs, 700, '0.06em', '#f4f1e8', 0.85, 'DARK NOW IN: ' + darkNow.join(' \u00B7 ')));
+    o.push('</svg>');
+    document.getElementById('band').innerHTML = o.join('');
+  }
+
+  draw();
+  loadPoints();
+  loadAlerts();
+  setInterval(loadAlerts, 5 * MIN);
+  setInterval(loadForecast, 30 * MIN);
+  setInterval(loadPoints, 6 * 60 * MIN);
+  setInterval(draw, MIN);
+  setInterval(tick, 150);
+  window.addEventListener('resize', draw);
+})();
+</script>
+</body>
+</html>
