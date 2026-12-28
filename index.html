@@ -386,12 +386,11 @@ text{font-family:"Helvetica Neue",Helvetica,Arial,sans-serif}
     }
   }
 
-  /* Band size: a strip-shaped window fills its height; otherwise one tenth of the width. */
+  /* Default to the short Bluefin ticker height; h= can override it for other displays. */
   function size() {
     var vw = window.innerWidth || document.documentElement.clientWidth || 1920;
-    var vh = window.innerHeight || document.documentElement.clientHeight || 160;
     var h = parseFloat(q.h);
-    if (!(h > 0)) h = (vw / vh >= 3.2) ? vh : Math.round(vw / 10);
+    if (!(h > 0)) h = 82;
     return { w: Math.round(vw), h: Math.max(60, Math.round(h)) };
   }
 
